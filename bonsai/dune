@@ -1,0 +1,6 @@
+(library
+ (public_name libui_ng.bonsai)
+ (name libui_ng_bonsai)
+ (libraries core libui_ng bonsai bonsai.driver virtual_dom.ui_effect)
+ (preprocess
+  (pps ppx_jane)))
