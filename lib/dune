@@ -1,3 +1,7 @@
 (library
  (public_name libui_ng)
- (name libui_ng))
+ (name libui_ng)
+ (libraries core libui_archive)
+ (foreign_stubs
+  (language c)
+  (names libui_stubs)))

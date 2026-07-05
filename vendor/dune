@@ -1,0 +1,51 @@
+(data_only_dirs libui)
+
+(executable
+ (name build)
+ (modules build)
+ (libraries dune-configurator core))
+
+(library
+ (name libui_archive)
+ (public_name libui_ng.archive)
+ (modules)
+ (public_headers ui.h)
+ (c_library_flags :standard -framework Foundation -framework AppKit)
+ (foreign_archives ui cmocka))
+
+(rule
+ (targets ui.h libui.a libcmocka.a)
+ (deps
+  build.exe
+  (source_tree libui))
+ (action
+  (no-infer
+   (progn
+    (run ./build.exe --profile %{profile})
+    (copy libui/built/lib/libui.a libui.a)
+    (copy libui/built/lib/libcmocka.a libcmocka.a)
+    (copy libui/built/include/ui.h ui.h)))))
+
+; (rule
+;  (deps
+;   (source_tree libui))
+;  (targets libui.a libcmocka.a)
+;  (action
+;   (no-infer
+;    (progn
+;     (chdir
+;      libui
+;      (progn
+;       (run mkdir build)
+;       (run
+;        meson
+;        setup
+;        build
+;        --prefix
+;        %{workspace_root}/vendor/libui/built
+;        --reconfigure
+;        --buildtype=%{env:BUILD_MODE=debug}
+;        --default-library=static)
+;       (run ninja -C build install)))
+;     (copy libfoo/libfoo.a libfoo.a)
+;     (copy libfoo/libfoo.so dllfoo.so)))))
