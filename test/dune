@@ -1,3 +1,5 @@
 (executables
  (names test_libui_ng)
- (libraries libui_ng))
+ (libraries libui_ng)
+ (preprocess
+  (pps ppx_jane)))
