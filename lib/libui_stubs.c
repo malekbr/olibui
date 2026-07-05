@@ -5,13 +5,15 @@
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
 
-CAMLprim value caml_ui_init(value v_size) {
-  CAMLparam1(v_size);
-  size_t size = Nativeint_val(v_size);
-  uiInitOptions init_options = {size};
-  const char *result = uiInit(&init_options);
-  CAMLreturn((result == NULL) ? Val_null : Val_this(caml_copy_string(result)));
-}
+#define Register_callback(ref)                                                 \
+  do {                                                                         \
+    ref = Val_null;                                                            \
+    caml_register_generational_global_root(&ref);                              \
+  } while (0);
+
+// Types
+
+#define Ui_control_val(v) uiControl(**((void ***)Data_custom_val(v)))
 
 struct custom_operations caml_ui_window_operations = {
     "uiWindow",
@@ -29,6 +31,13 @@ typedef struct {
   value on_closing;
 } uiWindowWithCallbacks;
 
+#define Ui_window_val(v) (*((uiWindowWithCallbacks **)Data_custom_val(v)))
+
+typedef struct {
+  uiButton *button;
+  value on_clicked;
+} uiButtonWithCallbacks;
+
 struct custom_operations caml_ui_button_operations = {
     "uiButton",
 
@@ -40,20 +49,26 @@ struct custom_operations caml_ui_button_operations = {
     custom_compare_ext_default,
     custom_fixed_length_default};
 
-typedef struct {
-  uiButton *button;
-  value on_clicked;
-} uiButtonWithCallbacks;
-
-#define Ui_window_val(v) (*((uiWindowWithCallbacks **)Data_custom_val(v)))
 #define Ui_button_val(v) (*((uiButtonWithCallbacks **)Data_custom_val(v)))
-#define Ui_control_val(v) uiControl(**((void ***)Data_custom_val(v)))
 
-#define Register_callback(ref)                                                 \
-  do {                                                                         \
-    ref = Val_null;                                                            \
-    caml_register_generational_global_root(&ref);                              \
-  } while (0);
+// Function bindings
+// We only do bindings for functions that are not void -> void, those can
+// directly be added as external.
+// Callbacks must always be registered via the generational root.
+// Make sure to copy and free text accessors.
+// Do not worry about leaking closures for now.
+
+// Top level
+
+CAMLprim value caml_ui_init(value v_size) {
+  CAMLparam1(v_size);
+  size_t size = Nativeint_val(v_size);
+  uiInitOptions init_options = {size};
+  const char *result = uiInit(&init_options);
+  CAMLreturn((result == NULL) ? Val_null : Val_this(caml_copy_string(result)));
+}
+
+// Window
 
 CAMLprim value caml_ui_new_window(value v_title, value v_width, value v_height,
                                   value v_has_menubar) {
@@ -94,6 +109,8 @@ CAMLprim void caml_ui_window_on_closing(value v_window, value v_callback) {
   CAMLreturn0;
 }
 
+// Button
+
 CAMLprim value caml_ui_new_button(value v_text) {
   CAMLparam1(v_text);
   const char *text = String_val(v_text);
@@ -112,6 +129,8 @@ CAMLprim value caml_ui_new_button(value v_text) {
     CAMLreturn(v_button);
   }
 }
+
+// Control
 
 void caml_ui_control_show(value v_control) {
   uiControlShow(Ui_control_val(v_control));
