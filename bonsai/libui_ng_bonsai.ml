@@ -1,4 +1,5 @@
 open! Core
+open! Bonsai.Let_syntax
 module Ui = Libui_ng.Bindings
 
 type 'result t =
@@ -72,14 +73,34 @@ module Widget = struct
   type 'a t =
     { control : 'a Ui.Control.t
     ; render : schedule:(unit Ui_effect.t -> unit) -> unit
+    ; path : Bonsai.Path.t
     }
 
   let render t ~schedule = t.render ~schedule
-  let create control ~render = { control; render }
+
+  let create control ~render graph =
+    let path = Bonsai.path graph in
+    let control = Bonsai.scope_model (module Bonsai.Path) ~on:path ~for_:control graph in
+    (* TODO remove render once all callsites are updated *)
+    let render ~schedule:_ =
+      let schedule effect =
+        Ui_effect.Expert.eval ~on_exn:Exn.raise_without_backtrace effect ~f:(fun () -> ())
+      in
+      render ~schedule
+    in
+    let%map path and control in
+    { control; render; path }
+  ;;
 
   module Packed = struct
     type 'a unpacked = 'a t
     type t = T : _ unpacked -> t [@@unboxed]
+
+    module Equal_by_path = struct
+      type nonrec t = t
+
+      let equal (T a) (T b) = Bonsai.Path.equal a.path b.path
+    end
   end
 
   let pack t = Packed.T t
@@ -153,37 +174,63 @@ module Window = struct
   ;;
 end
 
+let change_append_only_list before after ~equal ~remove ~add =
+  let rec loop before after i =
+    match before, after with
+    | a :: a_rest, b :: b_rest when equal a b -> loop a_rest b_rest (i + 1)
+    | _ ->
+      List.iteri before ~f:(fun excess value -> remove (excess + i) value);
+      List.iter after ~f:(fun value -> add value)
+  in
+  loop before after 0
+;;
+
 module Box = struct
-  let create new_box ?padded ?stretchy children graph =
-    let box = new_box () |> Or_null.value_exn in
-    let children = Bonsai.all children in
-    Bonsai.Edge.lifecycle
-      ~on_activate:
-        (Bonsai.map children ~f:(fun children ->
-           Ui_effect.of_thunk (fun () ->
-             List.iteri children ~f:(fun index child ->
-               let stretchy =
-                 Option.value_map stretchy ~default:false ~f:(fun stretchy ->
-                   List.nth stretchy index |> Option.value ~default:false)
-               in
-               let (Widget.Packed.T { control; _ }) = child in
-               Ui.Box.ui_box_append box control stretchy))))
+  let create new_box ?(padded = Bonsai.return false) children graph =
+    let box =
+      Widget.create
+        (fun _graph -> new_box () |> Or_null.value_exn |> Bonsai.return)
+        ~render:(fun ~schedule:_ -> ())
+        graph
+    in
+    Bonsai.Edge.on_change
+      padded
+      ~equal:[%equal: bool]
+      ~callback:
+        (let%map box in
+         fun padded ->
+           Ui_effect.of_sync_fun
+             (fun padded -> Ui.Box.ui_box_set_padded box.control padded)
+             padded)
       graph;
-    Bonsai.map2
-      (Bonsai.return (Option.value ~default:false padded))
+    Bonsai.Edge.on_change'
       children
-      ~f:(fun padded children ->
-        Widget.create box ~render:(fun ~schedule ->
-          Ui.Box.ui_box_set_padded box padded;
-          List.iter children ~f:(Widget.render_packed ~schedule)))
+      ~equal:[%equal: (Widget.Packed.Equal_by_path.t * stretchy:bool) list]
+      ~callback:
+        (let%map box in
+         fun before after ->
+           let before = Option.value before ~default:[] in
+           Ui_effect.of_sync_fun
+             (fun () ->
+               change_append_only_list
+                 before
+                 after
+                 ~equal:[%equal: Widget.Packed.Equal_by_path.t * stretchy:bool]
+                 ~remove:(fun i _value -> Ui.Box.ui_box_delete box.control i)
+                 ~add:(fun (child, ~stretchy) ->
+                   let (Widget.Packed.T { control; _ }) = child in
+                   Ui.Box.ui_box_append box.control control stretchy))
+             ())
+      graph;
+    box
   ;;
 
-  let vertical ?padded ?stretchy children graph =
-    create Ui.Box.ui_new_vertical_box ?padded ?stretchy children graph
+  let vertical ?padded children graph =
+    create Ui.Box.ui_new_vertical_box ?padded children graph
   ;;
 
-  let horizontal ?padded ?stretchy children graph =
-    create Ui.Box.ui_new_horizontal_box ?padded ?stretchy children graph
+  let horizontal ?padded children graph =
+    create Ui.Box.ui_new_horizontal_box ?padded children graph
   ;;
 end
 
@@ -191,8 +238,9 @@ module Label = struct
   let create ~text _graph =
     let label = Ui.Label.ui_new_label ~text:"" |> Or_null.value_exn in
     Bonsai.map text ~f:(fun text ->
-      Widget.create label ~render:(fun ~schedule:_ ->
-        Ui.Label.ui_label_set_text label text))
+      Widget.create
+        (fun _graph -> Bonsai.return label)
+        ~render:(fun ~schedule:_ -> Ui.Label.ui_label_set_text label text))
   ;;
 end
 
@@ -200,10 +248,12 @@ module Button = struct
   let create ~text ?on_clicked _graph =
     let button = Ui.Button.ui_new_button ~text:"" |> Or_null.value_exn in
     Bonsai.map2 text (Bonsai.return on_clicked) ~f:(fun text on_clicked ->
-      Widget.create button ~render:(fun ~schedule ->
-        Ui.Button.ui_button_set_text button text;
-        Option.iter on_clicked ~f:(fun effect ->
-          Ui.Button.ui_button_on_clicked button (fun () -> schedule effect))))
+      Widget.create
+        (fun _graph -> Bonsai.return button)
+        ~render:(fun ~schedule ->
+          Ui.Button.ui_button_set_text button text;
+          Option.iter on_clicked ~f:(fun effect ->
+            Ui.Button.ui_button_on_clicked button (fun () -> schedule effect))))
   ;;
 end
 
@@ -217,12 +267,14 @@ module Entry = struct
          ~f:(fun read_only text -> read_only, text))
       (Bonsai.return on_changed)
       ~f:(fun (read_only, text) on_changed ->
-        Widget.create entry ~render:(fun ~schedule ->
-          Ui.Entry.ui_entry_set_read_only entry read_only;
-          Ui.Entry.ui_entry_set_text entry text;
-          Option.iter on_changed ~f:(fun on_changed ->
-            Ui.Entry.ui_entry_on_changed entry (fun () ->
-              schedule (on_changed (Ui.Entry.ui_entry_text entry))))))
+        Widget.create
+          (fun _graph -> Bonsai.return entry)
+          ~render:(fun ~schedule ->
+            Ui.Entry.ui_entry_set_read_only entry read_only;
+            Ui.Entry.ui_entry_set_text entry text;
+            Option.iter on_changed ~f:(fun on_changed ->
+              Ui.Entry.ui_entry_on_changed entry (fun () ->
+                schedule (on_changed (Ui.Entry.ui_entry_text entry))))))
   ;;
 end
 
@@ -233,12 +285,14 @@ module Checkbox = struct
       (Bonsai.map2 text checked ~f:(fun text checked -> text, checked))
       (Bonsai.return on_toggled)
       ~f:(fun (text, checked) on_toggled ->
-        Widget.create checkbox ~render:(fun ~schedule ->
-          Ui.Checkbox.ui_checkbox_set_text checkbox text;
-          Ui.Checkbox.ui_checkbox_set_checked checkbox checked;
-          Option.iter on_toggled ~f:(fun on_toggled ->
-            Ui.Checkbox.ui_checkbox_on_toggled checkbox (fun () ->
-              schedule (on_toggled (Ui.Checkbox.ui_checkbox_checked checkbox))))))
+        Widget.create
+          (fun _graph -> Bonsai.return checkbox)
+          ~render:(fun ~schedule ->
+            Ui.Checkbox.ui_checkbox_set_text checkbox text;
+            Ui.Checkbox.ui_checkbox_set_checked checkbox checked;
+            Option.iter on_toggled ~f:(fun on_toggled ->
+              Ui.Checkbox.ui_checkbox_on_toggled checkbox (fun () ->
+                schedule (on_toggled (Ui.Checkbox.ui_checkbox_checked checkbox))))))
   ;;
 end
 
@@ -252,12 +306,14 @@ module Slider = struct
          ~f:(fun value has_tool_tip -> value, has_tool_tip))
       (Bonsai.return on_changed)
       ~f:(fun (value, has_tool_tip) on_changed ->
-        Widget.create slider ~render:(fun ~schedule ->
-          Ui.Slider.ui_slider_set_value slider value;
-          Ui.Slider.ui_slider_set_has_tool_tip slider has_tool_tip;
-          Option.iter on_changed ~f:(fun on_changed ->
-            Ui.Slider.ui_slider_on_changed slider (fun () ->
-              schedule (on_changed (Ui.Slider.ui_slider_value slider))))))
+        Widget.create
+          (fun _graph -> Bonsai.return slider)
+          ~render:(fun ~schedule ->
+            Ui.Slider.ui_slider_set_value slider value;
+            Ui.Slider.ui_slider_set_has_tool_tip slider has_tool_tip;
+            Option.iter on_changed ~f:(fun on_changed ->
+              Ui.Slider.ui_slider_on_changed slider (fun () ->
+                schedule (on_changed (Ui.Slider.ui_slider_value slider))))))
   ;;
 end
 
@@ -265,11 +321,13 @@ module Spinbox = struct
   let create ~min ~max ~value ?on_changed _graph =
     let spinbox = Ui.Spinbox.ui_new_spinbox ~min ~max |> Or_null.value_exn in
     Bonsai.map2 value (Bonsai.return on_changed) ~f:(fun value on_changed ->
-      Widget.create spinbox ~render:(fun ~schedule ->
-        Ui.Spinbox.ui_spinbox_set_value spinbox value;
-        Option.iter on_changed ~f:(fun on_changed ->
-          Ui.Spinbox.ui_spinbox_on_changed spinbox (fun () ->
-            schedule (on_changed (Ui.Spinbox.ui_spinbox_value spinbox))))))
+      Widget.create
+        (fun _graph -> Bonsai.return spinbox)
+        ~render:(fun ~schedule ->
+          Ui.Spinbox.ui_spinbox_set_value spinbox value;
+          Option.iter on_changed ~f:(fun on_changed ->
+            Ui.Spinbox.ui_spinbox_on_changed spinbox (fun () ->
+              schedule (on_changed (Ui.Spinbox.ui_spinbox_value spinbox))))))
   ;;
 end
 
@@ -277,8 +335,10 @@ module Progress_bar = struct
   let create ~value _graph =
     let progress_bar = Ui.Progress_bar.ui_new_progress_bar () |> Or_null.value_exn in
     Bonsai.map value ~f:(fun value ->
-      Widget.create progress_bar ~render:(fun ~schedule:_ ->
-        Ui.Progress_bar.ui_progress_bar_set_value progress_bar value))
+      Widget.create
+        (fun _graph -> Bonsai.return progress_bar)
+        ~render:(fun ~schedule:_ ->
+          Ui.Progress_bar.ui_progress_bar_set_value progress_bar value))
   ;;
 end
 
@@ -297,12 +357,14 @@ module Multiline_entry = struct
          ~f:(fun read_only text -> read_only, text))
       (Bonsai.return on_changed)
       ~f:(fun (read_only, text) on_changed ->
-        Widget.create entry ~render:(fun ~schedule ->
-          Ui.Multiline_entry.ui_multiline_entry_set_read_only entry read_only;
-          Ui.Multiline_entry.ui_multiline_entry_set_text entry text;
-          Option.iter on_changed ~f:(fun on_changed ->
-            Ui.Multiline_entry.ui_multiline_entry_on_changed entry (fun () ->
-              schedule (on_changed (Ui.Multiline_entry.ui_multiline_entry_text entry))))))
+        Widget.create
+          (fun _graph -> Bonsai.return entry)
+          ~render:(fun ~schedule ->
+            Ui.Multiline_entry.ui_multiline_entry_set_read_only entry read_only;
+            Ui.Multiline_entry.ui_multiline_entry_set_text entry text;
+            Option.iter on_changed ~f:(fun on_changed ->
+              Ui.Multiline_entry.ui_multiline_entry_on_changed entry (fun () ->
+                schedule (on_changed (Ui.Multiline_entry.ui_multiline_entry_text entry))))))
   ;;
 end
 
@@ -313,13 +375,15 @@ module Combobox = struct
       (Bonsai.map2 items selected ~f:(fun items selected -> items, selected))
       (Bonsai.return on_selected)
       ~f:(fun (items, selected) on_selected ->
-        Widget.create combobox ~render:(fun ~schedule ->
-          Ui.Combobox.ui_combobox_clear combobox;
-          List.iter items ~f:(Ui.Combobox.ui_combobox_append combobox);
-          Ui.Combobox.ui_combobox_set_selected combobox selected;
-          Option.iter on_selected ~f:(fun on_selected ->
-            Ui.Combobox.ui_combobox_on_selected combobox (fun () ->
-              schedule (on_selected (Ui.Combobox.ui_combobox_selected combobox))))))
+        Widget.create
+          (fun _graph -> Bonsai.return combobox)
+          ~render:(fun ~schedule ->
+            Ui.Combobox.ui_combobox_clear combobox;
+            List.iter items ~f:(Ui.Combobox.ui_combobox_append combobox);
+            Ui.Combobox.ui_combobox_set_selected combobox selected;
+            Option.iter on_selected ~f:(fun on_selected ->
+              Ui.Combobox.ui_combobox_on_selected combobox (fun () ->
+                schedule (on_selected (Ui.Combobox.ui_combobox_selected combobox))))))
   ;;
 end
 
@@ -328,12 +392,14 @@ module Radio_buttons = struct
     let radio_buttons = Ui.Radio_buttons.ui_new_radio_buttons () |> Or_null.value_exn in
     List.iter items ~f:(Ui.Radio_buttons.ui_radio_buttons_append radio_buttons);
     Bonsai.map2 selected (Bonsai.return on_selected) ~f:(fun selected on_selected ->
-      Widget.create radio_buttons ~render:(fun ~schedule ->
-        Ui.Radio_buttons.ui_radio_buttons_set_selected radio_buttons selected;
-        Option.iter on_selected ~f:(fun on_selected ->
-          Ui.Radio_buttons.ui_radio_buttons_on_selected radio_buttons (fun () ->
-            schedule
-              (on_selected (Ui.Radio_buttons.ui_radio_buttons_selected radio_buttons))))))
+      Widget.create
+        (fun _graph -> Bonsai.return radio_buttons)
+        ~render:(fun ~schedule ->
+          Ui.Radio_buttons.ui_radio_buttons_set_selected radio_buttons selected;
+          Option.iter on_selected ~f:(fun on_selected ->
+            Ui.Radio_buttons.ui_radio_buttons_on_selected radio_buttons (fun () ->
+              schedule
+                (on_selected (Ui.Radio_buttons.ui_radio_buttons_selected radio_buttons))))))
   ;;
 end
 
@@ -355,10 +421,12 @@ module Group = struct
          ~f:(fun title margined -> title, margined))
       child
       ~f:(fun (title, margined) child ->
-        Widget.create group ~render:(fun ~schedule ->
-          Ui.Group.ui_group_set_title group title;
-          Ui.Group.ui_group_set_margined group margined;
-          Widget.render_packed child ~schedule))
+        Widget.create
+          (fun _graph -> Bonsai.return group)
+          ~render:(fun ~schedule ->
+            Ui.Group.ui_group_set_title group title;
+            Ui.Group.ui_group_set_margined group margined;
+            Widget.render_packed child ~schedule))
   ;;
 end
 
@@ -378,9 +446,11 @@ module Form = struct
       (Bonsai.return (Option.value ~default:false padded))
       children
       ~f:(fun padded children ->
-        Widget.create form ~render:(fun ~schedule ->
-          Ui.Form.ui_form_set_padded form padded;
-          List.iter children ~f:(Widget.render_packed ~schedule)))
+        Widget.create
+          (fun _graph -> Bonsai.return form)
+          ~render:(fun ~schedule ->
+            Ui.Form.ui_form_set_padded form padded;
+            List.iter children ~f:(Widget.render_packed ~schedule)))
   ;;
 end
 
@@ -403,11 +473,13 @@ module Tab = struct
          ~f:(fun selected on_selected -> selected, on_selected))
       children
       ~f:(fun (selected, on_selected) children ->
-        Widget.create tab ~render:(fun ~schedule ->
-          Ui.Tab.ui_tab_set_selected tab selected;
-          Option.iter on_selected ~f:(fun on_selected ->
-            Ui.Tab.ui_tab_on_selected tab (fun () ->
-              schedule (on_selected (Ui.Tab.ui_tab_selected tab))));
-          List.iter children ~f:(Widget.render_packed ~schedule)))
+        Widget.create
+          (fun _graph -> Bonsai.return tab)
+          ~render:(fun ~schedule ->
+            Ui.Tab.ui_tab_set_selected tab selected;
+            Option.iter on_selected ~f:(fun on_selected ->
+              Ui.Tab.ui_tab_on_selected tab (fun () ->
+                schedule (on_selected (Ui.Tab.ui_tab_selected tab))));
+            List.iter children ~f:(Widget.render_packed ~schedule)))
   ;;
 end
