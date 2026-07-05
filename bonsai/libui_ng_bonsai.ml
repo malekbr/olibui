@@ -188,7 +188,7 @@ let replace_list before after ~remove ~add =
 ;;
 
 module Box = struct
-  let create new_box ?(padded = Bonsai.return false) children graph =
+  let create new_box ?(padded = Bonsai.return false) children (graph @ local) =
     let box =
       Widget.create (fun _graph -> new_box () |> Or_null.value_exn |> Bonsai.return) graph
     in
@@ -224,17 +224,17 @@ module Box = struct
     box
   ;;
 
-  let vertical ?padded children graph =
+  let vertical ?padded children (graph @ local) =
     create Ui.Box.ui_new_vertical_box ?padded children graph
   ;;
 
-  let horizontal ?padded children graph =
+  let horizontal ?padded children (graph @ local) =
     create Ui.Box.ui_new_horizontal_box ?padded children graph
   ;;
 end
 
 module Label = struct
-  let create ~text graph =
+  let create ~text (graph @ local) =
     let label =
       Widget.create
         (fun _graph ->
@@ -256,7 +256,7 @@ module Label = struct
 end
 
 module Button = struct
-  let create ~text ?(on_clicked = Bonsai.return Ui_effect.Ignore) graph =
+  let create ~text ?(on_clicked = Bonsai.return Ui_effect.Ignore) (graph @ local) =
     let button =
       Widget.create
         (fun _graph ->
@@ -289,16 +289,15 @@ module Button = struct
 end
 
 module Entry = struct
-  let create
+  let create_generic
+    f
     ?(read_only = Bonsai.return false)
     ~text
     ?(on_changed = Bonsai.return (fun _ -> Ui_effect.Ignore))
-    graph
+    (graph @ local)
     =
     let entry =
-      Widget.create
-        (fun _graph -> Ui.Entry.ui_new_entry () |> Or_null.value_exn |> Bonsai.return)
-        graph
+      Widget.create (fun _graph -> f () |> Or_null.value_exn |> Bonsai.return) graph
     in
     Bonsai.Edge.on_change
       read_only
@@ -334,6 +333,14 @@ module Entry = struct
       graph;
     entry
   ;;
+
+  let create ?read_only ~text ?on_changed (graph @ local) =
+    create_generic Ui.Entry.ui_new_entry ?read_only ~text ?on_changed graph
+  ;;
+
+  let create_password ?read_only ~text ?on_changed (graph @ local) =
+    create_generic Ui.Entry.ui_new_password_entry ?read_only ~text ?on_changed graph
+  ;;
 end
 
 module Checkbox = struct
@@ -341,7 +348,7 @@ module Checkbox = struct
     ~text
     ~checked
     ?(on_toggled = Bonsai.return (fun _ -> Ui_effect.Ignore))
-    graph
+    (graph @ local)
     =
     let checkbox =
       Widget.create
@@ -392,7 +399,7 @@ module Slider = struct
     ~value
     ?(has_tool_tip = Bonsai.return true)
     ?(on_changed = Bonsai.return (fun _ -> Ui_effect.Ignore))
-    graph
+    (graph @ local)
     =
     let slider =
       Widget.create
@@ -454,7 +461,7 @@ module Spinbox = struct
     ~max
     ~value
     ?(on_changed = Bonsai.return (fun _ -> Ui_effect.Ignore))
-    graph
+    (graph @ local)
     =
     let spinbox =
       Widget.create
@@ -495,7 +502,7 @@ module Spinbox = struct
 end
 
 module Progress_bar = struct
-  let create ~value graph =
+  let create ~value (graph @ local) =
     let progress_bar =
       Widget.create
         (fun _graph ->
@@ -523,7 +530,7 @@ module Multiline_entry = struct
     ?(wrap = Bonsai.return true)
     ~text
     ?(on_changed = Bonsai.return (fun _ -> Ui_effect.Ignore))
-    graph
+    (graph @ local)
     =
     let entry =
       Widget.create
@@ -582,7 +589,7 @@ module Combobox = struct
     ~items
     ~selected
     ?(on_selected = Bonsai.return (fun _ -> Ui_effect.Ignore))
-    graph
+    (graph @ local)
     =
     let combobox =
       Widget.create
@@ -634,7 +641,7 @@ module Radio_buttons = struct
     ~items
     ~selected
     ?(on_selected = Bonsai.return (fun _ -> Ui_effect.Ignore))
-    graph
+    (graph @ local)
     =
     let radio_buttons =
       Widget.create
@@ -697,7 +704,7 @@ module Radio_buttons = struct
 end
 
 module Group = struct
-  let create ~title ?(margined = Bonsai.return false) child graph =
+  let create ~title ?(margined = Bonsai.return false) child (graph @ local) =
     let group =
       Widget.create
         (fun _graph ->
@@ -739,7 +746,7 @@ module Group = struct
 end
 
 module Form = struct
-  let create ?(padded = Bonsai.return false) rows graph =
+  let create ?(padded = Bonsai.return false) rows (graph @ local) =
     let form =
       Widget.create
         (fun _graph -> Ui.Form.ui_new_form () |> Or_null.value_exn |> Bonsai.return)
@@ -782,7 +789,7 @@ module Tab = struct
     ?(selected = Bonsai.return 0)
     ?(on_selected = Bonsai.return (fun _ -> Ui_effect.Ignore))
     pages
-    graph
+    (graph @ local)
     =
     let tab =
       Widget.create

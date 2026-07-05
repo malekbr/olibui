@@ -1,5 +1,5 @@
 (executables
- (names test_libui_ng)
- (libraries libui_ng)
+ (names test_libui_ng test_libui_ng_bonsai)
+ (libraries libui_ng libui_ng.bonsai bonsai virtual_dom.ui_effect)
  (preprocess
   (pps ppx_jane)))
